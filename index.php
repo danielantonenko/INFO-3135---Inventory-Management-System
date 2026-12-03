@@ -2,49 +2,73 @@
 declare(strict_types=1);
 
 session_start();
-$_SESSION['data'] ??= require __DIR__ . '/demo-data.php';
-$_SESSION['token'] ??= bin2hex(random_bytes(32));
-$data = &$_SESSION['data'];
+
+require __DIR__ . '/config.php';
+require __DIR__ . '/data.php';
+$_SESSION['token'] ??=bin2hex(random_bytes(32));
+
+$data = load($mysqli);
+
 $account = $_SESSION['account'] ?? null;
 $admin = ($account['role'] ?? null) === 'admin';
-$pages = [
-    'dashboard' => 'Dashboard', 'equipment' => 'Equipment', 'software' => 'Software Licenses',
-    'assignments' => 'Assignments', 'users' => 'Users', 'audit' => 'Audit Log',
-    'search' => 'Search Results', 'login' => 'User Sign In',
-    'admin-login' => 'Admin Sign In', 'register' => 'Registration',
-];
+
+$pages = ['dashboard' => 'Dashboard', 'equipment' => 'Equipment', 'software' => 'Software Licenses', 'assignments' => 'Assignments', 'users' => 'Users', 'audit' => 'Audit Log', 'search' => 'Search Results', 'login' => 'User Sign In', 'admin-login' => 'Admin Sign In', 'register' => 'Registration'];
+
 $page = $_GET['page'] ?? 'dashboard';
-if (!is_string($page) || !isset($pages[$page])) {
+if (!is_string($page) || !isset($pages[$page])){
     $page = 'dashboard';
 }
+
 $authPage = in_array($page, ['login', 'admin-login', 'register'], true);
-if ((!$account && !$authPage) || (!$admin && in_array($page, ['users', 'audit'], true))) {
-    header('Location: ?page=' . ($account ? 'dashboard' : 'login'));
+if ((!$account && !$authPage) || (!$admin && in_array($page, ['users', 'audit'], true))){
+    header ('Location: ?page=' . ($account ? 'dashboard' : 'login'));
     exit;
 }
 
-function e(string|int $value): string
-{
+function e(string|int $value): string{
     return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
-function input(string $key): string
-{
+
+function input(string $key): string{
     return is_string($_POST[$key] ?? null) ? trim($_POST[$key]) : '';
 }
-function nameOf(array $user): string
-{
+
+function rawInput(string $key): string{
+    return is_string($_POST[$key] ?? null) ? $_POST[$key] : '';
+}
+
+function nameOf(array $user): string{
     return $user['first'] . ' ' . $user['last'];
 }
-function hasCheckout(array $assignments, string $key, int $id): bool
-{
-    foreach ($assignments as $assignment) {
-        if ($assignment[$key] === $id && $assignment['returned'] === null) {
+
+function hasCheckout(array $assignments, string $key, int $id): bool{
+    foreach($assignments as $assignment){
+        if ($assignment[$key] === $id && $assignment['returned'] === null){
             return true;
         }
     }
-    return false;
+return false;
 }
-function addUser(array &$users): int
+
+function runQuery(mysqli $mysqli, string $sql, string $types = '', array $params = []): mysqli_stmt
+{
+    $stmt = $mysqli->prepare($sql);
+    if ($types !== '') {
+        $stmt->bind_param($types, ...$params);
+    }
+    $stmt->execute();
+    return $stmt;
+}
+function audit(mysqli $mysqli, string $actor, string $action): void
+{
+    try {
+        runQuery($mysqli, 'INSERT INTO audit_log (action, actor) VALUES (?, ?)', 'ss',
+            [mb_substr($action, 0, 400), mb_substr($actor, 0, 200)]);
+    } catch (mysqli_sql_exception $e) {
+        error_log($e->getMessage());
+    }
+}
+function addUser(mysqli $mysqli, string $password): int
 {
     $first = input('first');
     $last = input('last');
@@ -52,17 +76,23 @@ function addUser(array &$users): int
     if ($first === '' || $last === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
         throw new DomainException('Enter both names and a valid email address.');
     }
-    if (in_array($email, array_column($users, 'email'), true)) {
-        throw new DomainException('That email address is already in use.');
+    if (mb_strlen($first) > 80 || mb_strlen($last) > 80 || mb_strlen($email) > 254) {
+        throw new DomainException('A name or email address is too long.');
     }
-    $id = nextId('users', $users, 1);
-    $users[$id] = compact('first', 'last', 'email');
-    return $id;
-}
-function nextId(string $collection, array $records, int $start): int
-{
-    $_SESSION['next'][$collection] ??= max(array_merge([$start - 1], array_keys($records))) + 1;
-    return $_SESSION['next'][$collection]++;
+    if (strlen($password) < 8) {
+        throw new DomainException('Use a password of at least 8 characters.');
+    }
+    try {
+        runQuery($mysqli,
+            "INSERT INTO users (first_name, last_name, email, password_hash, role) VALUES (?, ?, ?, ?, 'user')",
+            'ssss', [$first, $last, $email, password_hash($password, PASSWORD_DEFAULT)]);
+    } catch (mysqli_sql_exception $e) {
+        if ($e->getCode() === 1062) {   
+            throw new DomainException('That email address is already in use.');
+        }
+        throw $e;
+    }
+    return (int) $mysqli->insert_id;
 }
 function go(string $page): never
 {
@@ -81,29 +111,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             go('login');
         }
         if ($action === 'sign-in' && in_array($page, ['login', 'admin-login'], true)) {
-            $userId = (int) input('user');
-            if ($page === 'login' && !isset($data['users'][$userId])) {
-                throw new DomainException('Choose a demo user.');
+            $u = runQuery($mysqli,
+                'SELECT user_id, first_name, last_name, password_hash, role FROM users WHERE email = ?',
+                's', [strtolower(input('email'))])->get_result()->fetch_assoc();
+            if (!$u || !password_verify(rawInput('password'), $u['password_hash'])
+                || ($page === 'admin-login' && $u['role'] !== 'admin')) {
+                throw new DomainException('Incorrect email or password.');
             }
             session_regenerate_id(true);
-            $_SESSION['account'] = $page === 'admin-login'
-                ? ['role' => 'admin', 'name' => 'Jordan Park']
-                : ['role' => 'user', 'id' => $userId, 'name' => nameOf($data['users'][$userId])];
+            $_SESSION['account'] = [
+                'role' => $u['role'], 'id' => (int) $u['user_id'], 'name' => $u['first_name'] . ' ' . $u['last_name'],
+            ];
             go('dashboard');
         }
         if ($action === 'register' && $page === 'register') {
-            $userId = addUser($data['users']);
-            $_SESSION['account'] = ['role' => 'user', 'id' => $userId, 'name' => nameOf($data['users'][$userId])];
+            $password = rawInput('password');
+            if (isset($_POST['confirm']) && $password !== rawInput('confirm')) {
+                throw new DomainException('The passwords do not match.');
+            }
+            $userId = addUser($mysqli, $password);
+            $name = input('first') . ' ' . input('last');
+            audit($mysqli, $name, 'Registered a user account');
             session_regenerate_id(true);
-            array_unshift($data['audit'], [
-                'actor' => nameOf($data['users'][$userId]),
-                'action' => 'Registered a user account',
-                'time' => date('Y-m-d H:i'),
-            ]);
+            $_SESSION['account'] = ['role' => 'user', 'id' => $userId, 'name' => $name];
             go('dashboard');
         }
         if (!$admin) {
-            throw new DomainException('An admin demo session is required.');
+            throw new DomainException('An admin session is required.');
         }
         $id = (int) input('id');
         $message = '';
@@ -113,12 +147,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!in_array($page, ['equipment', 'software'], true) || ($id !== 0 && !isset($data[$page][$id]))) {
                     throw new DomainException('This inventory record is unavailable.');
                 }
+               
+                $idCol = $page === 'equipment' ? 'equipment_id' : 'software_id';
                 if ($action === 'remove-item') {
                     if (!$id || ($page === 'equipment' && hasCheckout($data['assignments'], 'item', $id))) {
                         throw new DomainException('Return any checked-out units before removing this item.');
                     }
                     $message = 'Removed ' . $data[$page][$id]['name'];
-                    unset($data[$page][$id]);
+                    runQuery($mysqli, "DELETE FROM `$page` WHERE $idCol = ?", 'i', [$id]);  
                     break;
                 }
                 $name = input('name');
@@ -127,20 +163,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($name === '' || $type === '' || $count === false) {
                     throw new DomainException('Enter a name, a type, and a valid quantity.');
                 }
+                if (mb_strlen($name) > 120 || mb_strlen($type) > 80) {
+                    throw new DomainException('The name or type is too long.');
+                }
                 $message = ($id ? 'Updated ' : 'Added ') . $name;
-                $id = $id ?: nextId($page, $data[$page], $page === 'equipment' ? 101 : 201);
-                $data[$page][$id] = compact('name', 'type', 'count');
+                if ($id) {  
+                    runQuery($mysqli, "UPDATE `$page` SET name = ?, type = ?, quantity = ? WHERE $idCol = ?", 'ssii', [$name, $type, $count, $id]);
+                } else {
+                    runQuery($mysqli, "INSERT INTO `$page` (name, type, quantity) VALUES (?, ?, ?)", 'ssi', [$name, $type, $count]);
+                }
                 break;
             case 'add-user':
-                $id = addUser($data['users']);
-                $message = 'Added user ' . nameOf($data['users'][$id]);
+                addUser($mysqli, rawInput('password'));  
+                $message = 'Added user ' . input('first') . ' ' . input('last');
                 break;
             case 'remove-user':
                 if (!isset($data['users'][$id]) || hasCheckout($data['assignments'], 'user', $id)) {
                     throw new DomainException('Resolve the user’s active equipment assignments before removing the account.');
                 }
+                if ($data['users'][$id]['role'] === 'admin' || $id === ($account['id'] ?? null)) {
+                    throw new DomainException('Admin accounts cannot be removed here.');
+                }
                 $message = 'Removed user ' . nameOf($data['users'][$id]);
-                unset($data['users'][$id]);
+                runQuery($mysqli, 'DELETE FROM users WHERE user_id = ?', 'i', [$id]);   
                 break;
             case 'assign':
                 $item = (int) input('item');
@@ -152,11 +197,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $itemName = $data['equipment'][$item]['name'];
                 $userName = nameOf($data['users'][$user]);
-                $data['assignments'][nextId('assignments', $data['assignments'], 301)] = [
-                    'item' => $item, 'user' => $user, 'itemName' => $itemName, 'userName' => $userName,
-                    'assigned' => date('Y-m-d'), 'due' => $due, 'returned' => null,
-                ];
-                $data['equipment'][$item]['count']--;
+                $stmt = runQuery($mysqli, 'UPDATE equipment SET quantity = quantity - 1 WHERE equipment_id = ? AND quantity > 0', 'i', [$item]);
+                if ($stmt->affected_rows !== 1) {
+                    throw new DomainException('That equipment is no longer available.');
+                }
+                try {
+                    runQuery($mysqli,
+                        'INSERT INTO assignments (equipment_id, user_id, item_name, user_name, assigned_date, due_date) VALUES (?, ?, ?, ?, ?, ?)', 'iissss', [$item, $user, $itemName, $userName, date('Y-m-d'), $due]);
+                } catch (mysqli_sql_exception $e) {
+                    runQuery($mysqli, 'UPDATE equipment SET quantity = quantity + 1 WHERE equipment_id = ?', 'i', [$item]);
+                    throw $e;
+                }
                 $message = "Assigned $itemName to $userName";
                 break;
             case 'return':
@@ -164,17 +215,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!$record || $record['returned'] !== null) {
                     throw new DomainException('This assignment is already closed or unavailable.');
                 }
-                $data['assignments'][$id]['returned'] = date('Y-m-d');
-                $data['equipment'][$record['item']]['count']++;
+                $stmt = runQuery($mysqli, 'UPDATE assignments SET returned_date = ? WHERE assignment_id = ? AND returned_date IS NULL', 'si', [date('Y-m-d'), $id]);
+                if ($stmt->affected_rows !== 1) {
+                    throw new DomainException('This assignment is already closed or unavailable.');
+                }
+                if ($record['item'] !== null) { 
+                    try {
+                        runQuery($mysqli, 'UPDATE equipment SET quantity = quantity + 1 WHERE equipment_id = ?', 'i', [$record['item']]);
+                    } catch (mysqli_sql_exception $e) {
+                        runQuery($mysqli, 'UPDATE assignments SET returned_date = NULL WHERE assignment_id = ?', 'i', [$id]);
+                        throw $e;
+                    }
+                }
                 $message = 'Recorded return of ' . $record['itemName'];
                 break;
             default:
                 throw new DomainException('Choose a valid action.');
         }
-        array_unshift($data['audit'], ['actor' => $account['name'], 'action' => $message, 'time' => date('Y-m-d H:i')]);
+        audit($mysqli, $account['name'], $message);  
         $_SESSION['flash'] = $message . '.';
     } catch (DomainException $exception) {
         $_SESSION['flash'] = $exception->getMessage();
+        $_SESSION['flashError'] = true;
+    } catch (mysqli_sql_exception $exception) { 
+        error_log($exception->getMessage());
+        $_SESSION['flash'] = 'Something went wrong saving that change. Try again.';
         $_SESSION['flashError'] = true;
     }
     go($page);
@@ -217,10 +282,7 @@ function status(array $row): array
 {
     global $today, $window;
     return match (true) {
-        $row['returned'] !== null => ['Returned', 'good'],
-        $row['due'] < $today => ['Overdue', 'danger'],
-        $row['due'] <= $window => ['Due soon', 'warn'],
-        default => ['Checked out', 'neutral'],
+        $row['returned'] !== null => ['Returned', 'good'], $row['due'] < $today => ['Overdue', 'danger'], $row['due'] <= $window => ['Due soon', 'warn'], default => ['Checked out', 'neutral']
     };
 }
 require __DIR__ . '/views/layout.php';

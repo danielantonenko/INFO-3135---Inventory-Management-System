@@ -35,18 +35,16 @@ $descriptions = [
                 <p class="muted">Explore the frontend with sample data for this browser session.</p>
                 <?php require __DIR__ . '/message.php'; ?>
                 <form method="post" class="fields">
-                    <?php formFields($page === 'register' ? 'register' : 'sign-in'); ?>
-                    <?php if ($page === 'register'): ?>
-                        <?php require __DIR__ . '/user-fields.php'; ?>
-                    <?php elseif ($page === 'login'): ?>
-                        <label>Demo user<select name="user" required>
-                            <?php foreach ($data['users'] as $id => $user): ?>
-                                <option value="<?= e($id) ?>"><?= e(nameOf($user)) ?></option>
-                            <?php endforeach; ?>
-                        </select></label>
+                     <?php formFields($page === 'register' ? 'register' : 'sign-in'); ?>
+                        <?php if ($page === 'register'): ?>
+                         <?php require __DIR__ . '/user-fields.php'; ?>
+                        <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+                        <?php else: ?>
+                        <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+                        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
                     <?php endif; ?>
-                    <button class="button primary"><?= $page === 'register' ? 'Create demo account' : ($page === 'admin-login' ? 'Enter admin demo' : 'Enter user demo') ?></button>
-                </form>
+                <button class="button primary"><?= $page === 'register' ? 'Create account' : 'Sign in' ?></button>
+            </form>
                 <div class="auth-links">
                     <?php if ($page !== 'login'): ?><a href="?page=login">User sign-in</a><?php endif; ?>
                     <?php if ($page !== 'register'): ?><a href="?page=register">Register</a><?php endif; ?>
