@@ -37,6 +37,28 @@ function rawInput(string $key): string{
     return is_string($_POST[$key] ?? null) ? $_POST[$key] : '';
 }
 
+function validText(string $value, int $maxLength): bool
+{
+    return $value !== ''
+        && preg_match('/^[^\p{Cc}]+$/uD', $value) === 1
+        && mb_strlen($value, 'UTF-8') <= $maxLength;
+}
+
+function validEmail(string $email): bool
+{
+    return strlen($email) <= 254 && filter_var($email, FILTER_VALIDATE_EMAIL) !== false;
+}
+
+function recordId(mixed $value, int $minimum = 1): int|false
+{
+    if (!is_string($value) || preg_match('/^(?:0|[1-9][0-9]*)$/D', $value) !== 1) {
+        return false;
+    }
+    return filter_var($value, FILTER_VALIDATE_INT, [
+        'options' => ['min_range' => $minimum, 'max_range' => 2147483647],
+    ]);
+}
+
 function nameOf(array $user): string{
     return $user['first'] . ' ' . $user['last'];
 }
@@ -68,19 +90,25 @@ function audit(mysqli $mysqli, string $actor, string $action): void
         error_log($e->getMessage());
     }
 }
-function addUser(mysqli $mysqli, string $password): int
+function addUser(mysqli $mysqli): int
 {
     $first = input('first');
     $last = input('last');
     $email = strtolower(input('email'));
-    if ($first === '' || $last === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        throw new DomainException('Enter both names and a valid email address.');
+    if (!validText($first, 80) || !validText($last, 80)) {
+        throw new DomainException('Enter a first and last name of up to 80 characters each.');
     }
-    if (mb_strlen($first) > 80 || mb_strlen($last) > 80 || mb_strlen($email) > 254) {
-        throw new DomainException('A name or email address is too long.');
+    if (!validEmail($email)) {
+        throw new DomainException('Enter a valid email address.');
     }
-    if (strlen($password) < 8) {
-        throw new DomainException('Use a password of at least 8 characters.');
+
+    $password = rawInput('password');
+    if (strlen($password) > 72 || !mb_check_encoding($password, 'UTF-8')
+        || mb_strlen($password, 'UTF-8') < 12 || trim($password) === '' || str_contains($password, "\0")) {
+        throw new DomainException('Use at least 12 characters and at most 72 bytes for your password.');
+    }
+    if ($password !== rawInput('confirm')) {
+        throw new DomainException('Enter the same password in both fields.');
     }
     try {
         runQuery($mysqli,
@@ -111,10 +139,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             go('login');
         }
         if ($action === 'sign-in' && in_array($page, ['login', 'admin-login'], true)) {
+            $email = strtolower(input('email'));
+            $password = rawInput('password');
+            if (!validEmail($email)) {
+                throw new DomainException('Enter a valid email address.');
+            }
+            if ($password === '' || strlen($password) > 4096 || str_contains($password, "\0")) {
+                throw new DomainException('Enter a valid password.');
+            }
+
             $u = runQuery($mysqli,
                 'SELECT user_id, first_name, last_name, password_hash, role FROM users WHERE email = ?',
-                's', [strtolower(input('email'))])->get_result()->fetch_assoc();
-            if (!$u || !password_verify(rawInput('password'), $u['password_hash'])
+                's', [$email])->get_result()->fetch_assoc();
+            if (!$u || !password_verify($password, $u['password_hash'])
                 || ($page === 'admin-login' && $u['role'] !== 'admin')) {
                 throw new DomainException('Incorrect email or password.');
             }
@@ -125,11 +162,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             go('dashboard');
         }
         if ($action === 'register' && $page === 'register') {
-            $password = rawInput('password');
-            if (isset($_POST['confirm']) && $password !== rawInput('confirm')) {
-                throw new DomainException('The passwords do not match.');
-            }
-            $userId = addUser($mysqli, $password);
+            $userId = addUser($mysqli);
             $name = input('first') . ' ' . input('last');
             audit($mysqli, $name, 'Registered a user account');
             session_regenerate_id(true);
@@ -139,18 +172,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$admin) {
             throw new DomainException('An admin session is required.');
         }
-        $id = (int) input('id');
+        $actionPages = [
+            'save-item' => ['equipment', 'software'],
+            'remove-item' => ['equipment', 'software'],
+            'add-user' => ['users'],
+            'remove-user' => ['users'],
+            'assign' => ['assignments'],
+            'return' => ['assignments'],
+        ];
+        if (!in_array($page, $actionPages[$action] ?? [], true)) {
+            throw new DomainException('Choose a valid action for this page.');
+        }
+
+        $id = 0;
+        if (in_array($action, ['save-item', 'remove-item', 'remove-user', 'return'], true)) {
+            $id = recordId($_POST['id'] ?? null, $action === 'save-item' ? 0 : 1);
+            if ($id === false) {
+                throw new DomainException('Choose a valid record.');
+            }
+        }
         $message = '';
         switch ($action) {
             case 'save-item':
             case 'remove-item':
-                if (!in_array($page, ['equipment', 'software'], true) || ($id !== 0 && !isset($data[$page][$id]))) {
+                if ($id !== 0 && !isset($data[$page][$id])) {
                     throw new DomainException('This inventory record is unavailable.');
                 }
                
                 $idCol = $page === 'equipment' ? 'equipment_id' : 'software_id';
                 if ($action === 'remove-item') {
-                    if (!$id || ($page === 'equipment' && hasCheckout($data['assignments'], 'item', $id))) {
+                    if ($page === 'equipment' && hasCheckout($data['assignments'], 'item', $id)) {
                         throw new DomainException('Return any checked-out units before removing this item.');
                     }
                     $message = 'Removed ' . $data[$page][$id]['name'];
@@ -160,11 +211,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $name = input('name');
                 $type = input('type');
                 $count = filter_var(input('count'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1000000]]);
-                if ($name === '' || $type === '' || $count === false) {
-                    throw new DomainException('Enter a name, a type, and a valid quantity.');
+                if (!validText($name, 120) || !validText($type, 80)) {
+                    throw new DomainException('Enter a name of up to 120 characters and a type of up to 80 characters.');
                 }
-                if (mb_strlen($name) > 120 || mb_strlen($type) > 80) {
-                    throw new DomainException('The name or type is too long.');
+                if ($count === false) {
+                    throw new DomainException('Enter a whole-number quantity from 0 to 1,000,000.');
                 }
                 $message = ($id ? 'Updated ' : 'Added ') . $name;
                 if ($id) {  
@@ -174,7 +225,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 break;
             case 'add-user':
-                addUser($mysqli, rawInput('password'));  
+                addUser($mysqli);
                 $message = 'Added user ' . input('first') . ' ' . input('last');
                 break;
             case 'remove-user':
@@ -188,12 +239,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 runQuery($mysqli, 'DELETE FROM users WHERE user_id = ?', 'i', [$id]);   
                 break;
             case 'assign':
-                $item = (int) input('item');
-                $user = (int) input('user');
+                $item = recordId($_POST['item'] ?? null);
+                $user = recordId($_POST['user'] ?? null);
                 $due = input('due');
-                $date = DateTimeImmutable::createFromFormat('!Y-m-d', $due);
-                if (empty($data['equipment'][$item]['count']) || !isset($data['users'][$user]) || !$date || $date->format('Y-m-d') !== $due || $due < date('Y-m-d')) {
-                    throw new DomainException('Choose available equipment, a user, and a valid return date.');
+                if ($item === false || empty($data['equipment'][$item]['count'])) {
+                    throw new DomainException('Choose equipment with available stock.');
+                }
+                if ($user === false || !isset($data['users'][$user])) {
+                    throw new DomainException('Choose an existing user.');
+                }
+                if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $due, $parts) !== 1
+                    || (int) $parts[1] < 1000
+                    || !checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1])
+                    || $due < date('Y-m-d')) {
+                    throw new DomainException('Choose a valid return date on or after today.');
                 }
                 $itemName = $data['equipment'][$item]['name'];
                 $userName = nameOf($data['users'][$user]);
@@ -262,11 +321,14 @@ foreach (['equipment', 'software'] as $collection) {
     }
 }
 $query = is_string($_GET['q'] ?? null) ? trim($_GET['q']) : '';
-$historyUser = $admin && is_string($_GET['user'] ?? null) ? (int) $_GET['user'] : 0;
+if (!validText($query, 254)) {
+    $query = '';
+}
+$historyUser = $admin ? (recordId($_GET['user'] ?? null) ?: 0) : 0;
 if ($page === 'assignments' && $historyUser > 0) {
     $visibleAssignments = array_filter($visibleAssignments, fn ($row) => $row['user'] === $historyUser);
 }
-$preselected = is_string($_GET['item'] ?? null) ? (int) $_GET['item'] : 0;
+$preselected = recordId($_GET['item'] ?? null) ?: 0;
 
 function formFields(string $action, int $id = 0): void
 {

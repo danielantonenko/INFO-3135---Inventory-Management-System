@@ -38,10 +38,9 @@ $descriptions = [
                      <?php formFields($page === 'register' ? 'register' : 'sign-in'); ?>
                         <?php if ($page === 'register'): ?>
                          <?php require __DIR__ . '/user-fields.php'; ?>
-                        <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
                         <?php else: ?>
                         <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
-                        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+                        <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="4096" required></label>
                     <?php endif; ?>
                 <button class="button primary"><?= $page === 'register' ? 'Create account' : 'Sign in' ?></button>
             </form>
@@ -72,7 +71,7 @@ $descriptions = [
                 <form method="get" class="global-search" role="search">
                     <input type="hidden" name="page" value="search">
                     <label class="sr-only" for="global-query">Search inventory</label>
-                    <input id="global-query" name="q" type="search" placeholder="Search inventory…" value="<?= e($query) ?>" required>
+                    <input id="global-query" name="q" type="search" maxlength="254" placeholder="Search inventory…" value="<?= e($query) ?>" required>
                     <button type="submit" aria-label="Search inventory">⌕</button>
                 </form>
                 <div class="account-tools">

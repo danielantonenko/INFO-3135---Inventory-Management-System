@@ -4,7 +4,7 @@
     $heading = ['equipment' => 'Add equipment', 'software' => 'Add software', 'assignments' => 'New assignment', 'users' => 'Add user'][$page];
     $available = array_filter($data['equipment'], fn ($item) => $item['count'] > 0);
     $canAssign = $available && $data['users']; ?>
-    <dialog id="editor" aria-labelledby="editor-title" <?= isset($_GET['add']) || $preselected ? 'data-auto-open' : '' ?>>
+    <dialog id="editor" aria-labelledby="editor-title" <?= ($_GET['add'] ?? null) === '1' || ($page === 'assignments' && isset($available[$preselected])) ? 'data-auto-open' : '' ?>>
         <div class="dialog-heading"><h2 id="editor-title" data-default="<?= e($heading) ?>"><?= e($heading) ?></h2><button class="button close" type="button" data-close aria-label="Close">×</button></div>
         <form method="post" class="fields">
             <?php formFields($formAction); ?>
@@ -23,7 +23,7 @@
                     <option value="">Select a user</option>
                     <?php foreach ($data['users'] as $id => $user): ?><option value="<?= e($id) ?>"><?= e(nameOf($user)) ?></option><?php endforeach; ?>
                 </select></label>
-                <label>Expected return date<input name="due" type="date" min="<?= e($today) ?>" required></label>
+                <label>Expected return date<input name="due" type="date" min="<?= e($today) ?>" max="9999-12-31" required></label>
             <?php else: ?>
                 <p class="muted">An assignment requires available equipment and at least one user account.</p>
             <?php endif; ?>
