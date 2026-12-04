@@ -63,7 +63,6 @@ $descriptions = [
                     <a href="?page=<?= e($key) ?>" <?= $page === $key ? 'aria-current="page"' : '' ?>><span class="nav-icon" aria-hidden="true"><?= e($icon) ?></span><?= e($pages[$key]) ?></a>
                 <?php endforeach; ?>
             </nav>
-            <div class="sidebar-footer"><span class="demo-dot"></span> Demo workspace</div>
         </aside>
         <div class="workspace">
             <header class="topbar">
