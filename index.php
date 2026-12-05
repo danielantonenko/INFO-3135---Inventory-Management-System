@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 session_start();
 
-require __DIR__ . '/config.php';
+require __DIR__ . '/db_connect.php';
 require __DIR__ . '/data.php';
 $_SESSION['token'] ??=bin2hex(random_bytes(32));
 
@@ -105,7 +105,7 @@ function addUser(mysqli $mysqli): int
     $password = rawInput('password');
     if (strlen($password) > 72 || !mb_check_encoding($password, 'UTF-8')
         || mb_strlen($password, 'UTF-8') < 12 || trim($password) === '' || str_contains($password, "\0")) {
-        throw new DomainException('Use at least 12 characters and at most 72 bytes for your password.');
+        throw new DomainException('Use at least 12 characters.');
     }
     if ($password !== rawInput('confirm')) {
         throw new DomainException('Enter the same password in both fields.');
