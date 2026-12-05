@@ -27,12 +27,12 @@ $descriptions = [
     <main class="auth">
         <aside class="auth-brand">
             <div class="brand"><span class="brand-icon" aria-hidden="true">▦</span> IT Inventory</div>
-            <div><h2>Keep track of your IT inventory.</h2><p>Manage equipment, software licenses, and returns in one place.</p></div>
+            <div><h2>IT Inventory Management System</h2><p>Manage equipment, software licenses, and returns.</p></div>
         </aside>
         <section class="auth-panel">
             <div class="auth-card">
                 <h1><?= e($pages[$page]) ?></h1>
-                <p class="muted">Explore the frontend with sample data for this browser session.</p>
+                <p class="muted"></p>
                 <?php require __DIR__ . '/message.php'; ?>
                 <form method="post" class="fields">
                      <?php formFields($page === 'register' ? 'register' : 'sign-in'); ?>
